@@ -1,0 +1,120 @@
+// Proving ground: physics in the city before buildings get colliders. Meters, seconds, degrees.
+// First guesses, to be tuned on the owner's run.
+(
+    // Static ground collider: a box whose top face is the city ground plane y = 0, spanning the
+    // city ground square. City buildings are static compounds (destruction.ron); curbs are render-only.
+    ground_thickness: 2.0,
+    // Friction coefficient of the ground (0.2 is Jolt's default).
+    ground_friction: 0.2,
+    // Debug box batch (B spawns above the camera focus, X clears): cubes on a square grid, centers
+    // `spacing` apart, bottom faces `height` above the ground, each tilted by `tilt_deg`.
+    // `mass` in kg, independent of `size` (1000 kg is a 1 m cube at Jolt's default density of
+    // 1000 kg/m³); `friction` and `restitution` start at Jolt's defaults (0.2 and 0).
+    boxes: (
+        count: 64, size: 1.0, height: 8.0, spacing: 2.5, tilt_deg: 20.0,
+        mass: 1000.0, friction: 0.2, restitution: 0.0,
+    ),
+    // Most live boxes; a spawn request that would go past it is refused whole (X clears).
+    // 2048 = 32 default batches. Its worst pile (every batch on one spot) needs 5121..6144 contact
+    // constraints and steps in 3.7-6.5 ms (4096 boxes: 32 ms, over the 15.6 ms tick), measured in
+    // release on an i9-11900K with JoltPool(workers: 3); `max_contact_constraints` in physics.ron
+    // is sized from it.
+    max_boxes: 2048,
+    // The hero capsule: a virtual character of the physics plugin. It passes
+    // through building compounds (its collision filter leaves them out) and ploughs them: each block
+    // it moves into takes `mass` (kg, the plough's mass, not the character's) times its speed as an
+    // impulse every tick (model D). It stands on and is blocked by the ground and rubble, and pushes
+    // debris, islands and boxes with at most `max_strength` N; pieces it overlaps are kicked out by
+    // Jolt's penetration rule. Its kinematic inner body stops and shoves debris, islands and boxes
+    // that touch it, whatever `max_strength`. `character_mass` kg presses on a dynamic ground it
+    // stands on.
+    // `max_strength`: measured (strength ladder, release, shipped stand-in with its inner body): a
+    // 2x2x2 stack of 0.8 m concrete cubes (1165 kg each) first moves >= 2 m at 1e4 N (2.9 m), the 13
+    // pieces on the path through a t3x1x1 collapse first move >= 0.5 m at 3e5 N (0.73 m; 0.47 m at
+    // 1e5); the default is 3 x 3e5. Pieces the plough breaks next to the hero fly at up to 20 m/s (the
+    // plough's launch, stress.ron max_debris_speed, at every strength from 1e4); the character's kick
+    // adds up to 9.8 m/s at 9e5 N (5.6 at 3e5).
+    // `max_slope_deg` is the steepest floor it stands on and walks up.
+    // `own_debris_ignore_s`: for this long after a plough blow lets go islands and pieces, the
+    // character passes through them (its inner body still shoves them), so its own debris does
+    // not stop it or push it off its line; 0 turns it off.
+    // `no_merge_radius_m`: resting debris within this many meters of the capsule horizontally,
+    // from its feet up, stays dynamic instead of merging into static rubble, so a buried hero can
+    // always dig out; rubble merged before stays; 0 turns it off. Measured (`dig_radius_probe`,
+    // release): a t3x1x1 tower (4 x 4 m) brought down around the hero leaves its walls 2 m from
+    // the hero's axis; at 0, 0.5 and 1 they merge and cage it (1.47 m of a 24 m walk), at 1.5, 2
+    // and 3 they stay pushable and it walks out 16.2 m. 2 keeps a margin over 1.5.
+    // `speed` in m/s, `start` is the (x, z) of its foot on the ground.
+    // Jump on Space; Space again in the air starts flight (Space up, Ctrl down, landing ends it).
+    // Shift multiplies the speed by `sprint_factor` on foot and in flight, flight by
+    // `flight_factor`. First guesses, owner's feel.
+    stand_in: (
+        radius: 0.4, half_height: 0.9, speed: 6.0, start: (0.0, 0.0),
+        sprint_factor: 2.0, flight_factor: 2.0, jump_speed: 9.0, fall_gravity: 20.0,
+        climb_speed: 8.0, mass: 200000.0,
+        max_strength: 900000.0, character_mass: 100.0, max_slope_deg: 50.0,
+        own_debris_ignore_s: 1.0, no_merge_radius_m: 2.0,
+    ),
+    // The one breakable building (G spawns it near the camera focus, H clears it, K removes the
+    // trigger's ground-floor columns). Every block is a dynamic body with its material's mass and
+    // friction (world/structure.ron); every bond is a breakable weld with the structure's own
+    // force threshold (torque off: the structure's torque rule is below the bending moments a welded
+    // frame carries at rest). Values without a measurement are first guesses.
+    // Lifetime: this is an interim variant-A building (model C, a static compound, replaces it in
+    // S2b). Measured (TASK-021, release, solver below): left alone the shipped 10x3x3 tower never
+    // sleeps, its top-floor facade creeps (drift 35 mm at 10 s, 76 mm at 60 s, 258 mm at 100 s) and
+    // its first facade welds break at ~103 s. The intact gate holds it for 60 s.
+    building: (
+        // A generated tower (at most 10 floors and 3 bays per axis; a law of the destruction spike),
+        // or `City(index: n)`: building n of the generated city, moved to the spawn point.
+        source: Tower(floors: 10, bays: (3, 3), floor_height: 3.6, axis_deg: 0.0),
+        // (x, z) of the footprint center from the spawn focus, m. First guess.
+        offset: (0.0, -25.0),
+        // Consecutive over-limit steps before a weld breaks. First guess.
+        confirm_steps: 3,
+        // Steps after creation at which the welds get their break limits if the building has not
+        // fallen asleep before (the spawn jolt is not a real load). Measured (TASK-021 weld-load probe,
+        // limits off, intact corpus): the force peaks of the spawn jolt (up to 1.33-1.48 x max_force,
+        // 10x3x3 level-9 columns) all fall in the first 15 steps; after step 64 the largest force ratio
+        // is 0.77 with the shipped solver below. Members up to 5 floors fall asleep first (steps 32-39).
+        arm_after_steps: 64,
+        // Per-weld solver overrides `Some((priority: p, velocity_steps: v, position_steps: q))`, or
+        // None for the world's solver. Measured (TASK-021, release, i9-11900K, JoltPool(workers: 3),
+        // substeps 1, intact corpus of 9 buildings up to 10x3x3, 10 s each): the cheapest setting with
+        // no broken weld. The world solver (10/2) and 20/2 or 20/10 break 3-21 welds of the 10-floor
+        // facade towers after arming (their top columns go unstable); 40/2 and 40/10 break none.
+        // Native step p95 of the intact 490-block building: 1.3 ms (40/2), 2.0 ms (40/10), 0.7 ms (None).
+        // Substeps stay 1: with substeps 2-4 the 10-floor facade towers go unstable.
+        solver: Some((priority: 0, velocity_steps: 40, position_steps: 2)),
+        // Ground-floor columns removed by the collapse action: `CornerColumn` or `GroundLines(n)` (the
+        // columns of the n column lines of smallest local x). Measured (TASK-021 trigger ladder, release,
+        // 20 s after the trigger, mass-weighted centroid drop of the remaining blocks): one corner column
+        // or one line moves nothing on any member; two lines bring the shipped tower down when triggered
+        // 6 s after spawn (743 welds, 16.9 m) but not 4 s after (40 welds, 0.15 m); three lines (12 of 16
+        // columns) bring it down at every trigger time tried, 0.25-8 s after spawn (783-814 welds,
+        // 17.1-17.7 m), and every 5- and 10-floor tower of the corpus (2.0-17.6 m). A 3-floor 2x2 tower
+        // stays up on its ground-floor facade with any number of lines removed (0.86 m). Owner's eye.
+        trigger: GroundLines(3),
+    ),
+    // Thrown balls (LMB): a dynamic sphere of `radius` m launched at `speed` m/s along the view from
+    // `spawn_ahead` m past the follow camera's pivot on the screen centre (the camera itself in the
+    // other modes), lifted so its bottom starts at least `ground_clearance` m above the ground.
+    // `mass` in kg, independent of `radius` (a solid concrete 3 m cube would be 61 t); friction from
+    // the structure `material` (world/structure.ron). At most one throw per `cooldown_seconds` of
+    // real time; at `max_live` live thrown balls the oldest is removed. The thrown balls count
+    // against max_bodies next to max_boxes. First guesses; speed and mass from the impact probe.
+    // `absorption` (model D punch-through): when a ball's contact breaks bonds and fragments blocks,
+    // it goes on along its pre-contact velocity at |v| - absorption * C / mass once those blocks have
+    // left the building, C (N·s) what the broken bonds could carry at their fatal stress over one
+    // tick. 1.0 is that rule, larger eats more speed, 0 keeps all of it. First guess.
+    throw: (
+        radius: 1.5, speed: 45.0, mass: 60000.0, material: Concrete, restitution: 0.0,
+        spawn_ahead: 4.0, ground_clearance: 0.1, cooldown_seconds: 0.25, max_live: 64,
+        absorption: 1.0,
+    ),
+    // Eye laser (LMB held): a beam from `eye_height` m above the capsule centre to the point under
+    // the screen centre, at most `range` m. The first building block on it takes `impulse` N·s
+    // every tick at the hit point (model D): it burns a narrow hole and goes on through. The
+    // drawn beam is `beam_radius` m thick with emissive strength `glow`. First guesses.
+    laser: (impulse: 1500000.0, range: 400.0, eye_height: 0.7, beam_radius: 0.08, glow: 60.0),
+)

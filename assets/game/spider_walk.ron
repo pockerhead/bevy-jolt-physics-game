@@ -1,0 +1,36 @@
+// The S6 spider walk (strict: unknown keys are errors). First guesses: the owner's eye tunes them.
+// seed: rig seed of `monsters/spider.ron`; speed: m/s on the ground plane, at most the gait's
+// capacity speed (the loader checks it). The gait laws are proved only on the pure crate's corpus
+// (`crates/monster/tests/gait_laws.rs`): the shipped loop, a 400 m straight and a 60° zigzag on flat
+// ground, at its named speeds up to 3.0 m/s. Other paths are not covered, even at 3.0 m/s: sharper
+// corners (a 90° square path at 3.0 m/s) engage the reach guard, which shortens the body's move.
+// driver: Path(points: [(x, z), ...] in m, closed) starts at the first point facing along the first
+// segment. The shipped path is the 16-gon of radius 30 m around (0, -50), the pure crate's corpus
+// loop. Alternative for the owner:
+//   driver: FollowStandIn(start: (0.0, -50.0), heading_deg: 0.0, distance: 25.0),
+// which walks toward the stand-in while it is farther than `distance` m.
+(
+    seed: 7,
+    speed: 3.0,
+    driver: Path(
+        points: [
+            (30.0, -50.0),
+            (27.7164, -38.5195),
+            (21.2132, -28.7868),
+            (11.4805, -22.2836),
+            (0.0, -20.0),
+            (-11.4805, -22.2836),
+            (-21.2132, -28.7868),
+            (-27.7164, -38.5195),
+            (-30.0, -50.0),
+            (-27.7164, -61.4805),
+            (-21.2132, -71.2132),
+            (-11.4805, -77.7164),
+            (0.0, -80.0),
+            (11.4805, -77.7164),
+            (21.2132, -71.2132),
+            (27.7164, -61.4805),
+        ],
+        closed: true,
+    ),
+)

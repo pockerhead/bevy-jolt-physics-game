@@ -1,0 +1,4 @@
+# Structure golden, schema v1. Bless: cargo test -p structure --release --test golden -- --ignored bless_print_golden --nocapture
+1 0x96875831023df5b1
+2 0xf5a235aa2b8b2b27
+42 0xd4a9c4f06801377e

@@ -1,0 +1,44 @@
+// Debug camera. Positions in meters, world frame (Y up); the city spans ±600 m around the origin.
+// Speeds, distances and smoothing are first guesses, to be tuned on the owner's first run.
+// Tab cycles follow -> free -> orbit -> follow; the camera starts in follow mode.
+(
+    // Vertical field of view, degrees.
+    fov_deg: 60.0,
+    // Free-fly camera (WASD/QE, Shift run, RMB/M look); speeds in m/s, sensitivity per mouse pixel.
+    free: (walk_speed: 30.0, run_speed: 120.0, sensitivity: 0.2),
+    // Orbit mode (Tab): RMB drag rotates (rad per pixel), wheel zooms (distance × e^(−zoom_step) per line),
+    // WASD pans at pan_speed × distance per second.
+    orbit: (
+        rotate_sensitivity: 0.005,
+        zoom_step: 0.1,
+        pan_speed: 0.8,
+        min_distance: 5.0,
+        max_distance: 1500.0,
+        min_pitch_deg: -89.0,
+        max_pitch_deg: -2.0,
+        fallback_focus_distance: 200.0,
+    ),
+    // Third-person follow mode around the stand-in (default): RMB drag rotates (rad per pixel), wheel
+    // zooms (target distance × e^(−zoom_step) per line), WASD moves the stand-in relative to the camera yaw.
+    // Distances in meters; pitch in degrees, negative looks down, positive looks up; smoothing rates in 1/s
+    // (exponential decay). Looking up shortens the distance so the camera stays ground_clearance above the ground.
+    follow: (
+        rotate_sensitivity: 0.004,
+        zoom_step: 0.15,
+        min_distance: 3.0,
+        max_distance: 40.0,
+        start_distance: 9.0,
+        min_pitch_deg: -75.0,
+        max_pitch_deg: 60.0,
+        start_pitch_deg: -20.0,
+        // Focus point height above the ground plane, meters (the stand-in is 2.6 m tall).
+        focus_height: 2.8,
+        // Lowest camera height above the ground plane, meters (< focus_height).
+        ground_clearance: 0.5,
+        // Over the shoulder: the camera looks at the focus moved this far to its right, meters
+        // (negative: left shoulder), so the stand-in sits left of the screen centre; |offset| <= min_distance.
+        shoulder_offset: 1.0,
+        focus_smoothing: 12.0,
+        zoom_smoothing: 10.0,
+    ),
+)

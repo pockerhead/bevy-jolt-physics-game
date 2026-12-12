@@ -1,0 +1,218 @@
+// Model D structural stress (TASK-029): bond graph per building, gravity by a sparse direct solve, Blast-style CGNR
+// for impacts, bond limits.
+// Units: Pa, N, m, s. Tolerances are |B^T r| / |b| in Blast's scaled units (stricter than the unscaled probes'
+// ratio by sqrt(mass scale), 45-55 on city buildings). Values marked "first guess" have no measurement yet.
+(
+    // Solver candidate (S1c, scratch/s1c-calibrate-4.log, scratch/s1c-bench-*.log): the stiffness metric
+    // (minimum complementary energy, column weights sqrt(A/L), sqrt(I/L), sqrt(J_p/L)) with 6x6 block-Jacobi rows.
+    // The only candidate family with a rule and margin that pass s2 (intact holds), s3 (t30x2x2 holds without its
+    // interior ground column) and s4 (a tower undermined on one side fails towards that side: t30x2x2 and s42/759,
+    // +x and -x) together. Blast's metric (Blast, BlastJacobi: 360 combinations) passes s3 with s4 on neither tower
+    // pair: its failing sets lean to the far side or flip sign between the runtime solve and the f64 reference.
+    // Block-Jacobi rows keep the solution of StiffnessWeighted (law L13) and converge where its mass rows stall.
+    // S1d (scratch/s1d-reference-1.log, s1d-cost-*.log, s1d-d2-2.log): the same solution by a sparse Cholesky of the
+    // node stiffness matrix (faer, AMD, f64), StiffnessDirect. CGNR's normal-residual stop passes 94-97% off on a
+    // damaged epoch (t30x2x2 undermined, epoch 3: f32 at 3e-6 and f64 at 1e-6 alike); the direct solve agrees with
+    // f64 CGNR at 1e-10 to 2e-6 on every cascade epoch and costs 2-4 ms (t30x2x2), 31-49 ms (759), 46-148 ms (876)
+    // per epoch against CGNR's 80-217, 180-6500 and 100-1800 ms. The limits below were calibrated on
+    // StiffnessBlockJacobi (0.16-0.41% from this solution, inside the elastic margin).
+    variant: StiffnessDirect,
+    // Gravity epochs (runtime). The f32 solve reaches its precision floor here: 0.4-1.2% bond force after a level-0
+    // corner column removal on 759, 698, t30x2x2 (warm 330-450 iterations on 759/876); slender 1-bay towers 6.4%
+    // (t40x1x1). At 1e-4 the stiffness metric stalls 6-20% off (scratch/s1c-bench-accuracy-2.log, -3.log).
+    // Unused by the direct variant (no stop rule), kept for the CGNR variants.
+    tolerance: 3e-6,
+    // Intact solve at city load; the limits below are bound to it and to the variant. 2900-3200 iterations on
+    // 759/876 (0.7-1.2 s); seed 42 in 78 s on one thread, 6.9 s on 12, max 3.7 s per building (CGNR; unused by
+    // the direct variant).
+    precompute_tolerance: 1e-6,
+    // Gravity epochs run off the main thread (AsyncComputeTaskPool) in slices: a slice of a building starts at a
+    // fixed step with iterations_per_tick x slice_ticks / bonds CG iterations (at least 1) and its result is taken
+    // slice_ticks steps later (blocking if the task is late), so decisions land at the same step on any machine.
+    // Bond-iterations of one building per fixed tick: 500000 at ~28 ns per bond-iteration (StiffnessBlockJacobi,
+    // 759: 339 iterations in 98 ms, scratch/s1c-bench-cost-1.log) is ~14 ms of one worker per tick. Measured (S3a,
+    // scratch/s3a-delay-1.log, release, i9-11900K, updates paced at 64 Hz): 759 with its +x ground row (10 columns)
+    // demolished decides its first undermined epoch 52 ticks (0.81 s) later, 2 of 25 slices late, update max 18.8 ms;
+    // 1000000: 28 ticks (0.44 s) but every slice late (the fixed step waits, update p95 45 ms); 2000000: 16 ticks,
+    // update p95 91 ms. The epoch needs ~0.6 s of one core: under 0.5 s needs a faster epoch, not a larger budget.
+    iterations_per_tick: 500000,
+    // Two ticks per slice: a frame that runs two fixed ticks back to back does not wait on the slice of the first.
+    slice_ticks: 2,
+    // Intact precomputes on the pool at once (it has 4 threads on this host): the city's single-thread precompute
+    // (seed 42; S1d direct: 5.8 s, per building p50 1.5 ms, p99 72 ms, max 127 ms, scratch/s1d-city-1.log; S1c
+    // CGNR: 78 s) takes ~3 s in the background and leaves two threads to mesh rebuilds and gravity slices.
+    // A building touched before its result lands waits for its task or runs it inline (StressStats). First guess.
+    precompute_in_flight: 2,
+    // Direct variant: a slice that solves an epoch is taken max(slice_ticks, ceil(flops / this)) steps after it
+    // starts, flops = 216 x the AMD node-level LDLT count of the building's last direct solve (or its precompute).
+    // Measured (S1d, scratch/s1d-cost-3.log, release, i9-11900K, one thread): 7.5-14 GFlop/s on 759/876 epochs
+    // (3.4e8 flops in 37-49 ms, 1.6e9 in 113-148 ms), i.e. ~1.2e8 flops per 15.6 ms tick; 8e7 leaves 1.5-2.2x for
+    // slower hosts and a shared pool: 759 decides an epoch 5 ticks after it starts, 876 20-22 ticks.
+    direct_flops_per_tick: 8e7,
+    // Direct epochs assumed to run at once on the pool: a direct slice that starts while every lane is busy is due
+    // its own ticks after the earliest lane frees (deterministic: the lanes are game state, not threads). The
+    // pool has 4 threads on this host, 2 of them for the city precomputes while they last.
+    gravity_lanes: 2,
+    impact: (
+        // Impacts keep Blast's metric (S1c, scratch/s1c-khop-2.log): the stiffness metric carries an impact far along
+        // the stiff axial paths, so no k <= 12 bounds its k-hop overestimate (free k=12 0.097, anchored 0.038 of F)
+        // and a k=8 solve at its tolerance costs 31-78 ms; Blast's metric stays local (k rule below). Jacobi rows with
+        // the explicit inertia relief give Blast's solution (law L13).
+        variant: BlastJacobi,
+        // Contact force = estimated impulse / dt x force_scale. Ship rule (S3c probe, scratch/s3c-hit-probe-1.log,
+        // s3c-hit-summary.py): the largest value of the sweep {0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1} at which the
+        // shipped box (20 t, 30 m/s) takes out a window or panel and breaks a slab bond on a slab-edge hit without
+        // a level losing every slab, on seed-42 541, 626, 759, 622 (spawned alone; window, panel, slab edge,
+        // columns at levels 0, 2, 10, 20): at 0.01 every hit breaks 4-18 bonds and fragments its block in the
+        // contact's tick, no floor lost (541 slab edge and 626 panel break nothing at <= 0.01); at 0.03 541 and
+        // 759 lose floors (window, panel, slab edge, column at 10: 1500-3500 gravity breaks). Synthetic towers fail
+        // at every value: 1-bay t30x1x1 and t40x1x1 drop their top at 0.001 (damaged bonds under their 1.25 x rest
+        // fatal limit), t30x2x2 at 0.01 (227-492 gravity breaks after 5-21 impact breaks).
+        force_scale: 0.05,
+        // Impact breaks only bonds within this distance of a contact point, m (owner run 2026-11-03:
+        // slabs did not break; a wider scale without it broke whole floors from one box).
+        break_radius: 2.5,
+        // Fallen parts (owner run 2026-11-03: a part lying on a building ignored thrown boxes and broke
+        // little on landing). First guesses.
+        island_force_scale: 0.5,
+        island_break_radius: 6.0,
+        // k rule (S1b; S1c re-measured for BlastJacobi, scratch/s1c-khop-2.log `PROBE khop rule variant=BlastJacobi`):
+        // the smallest k whose worst bond-force and bond-moment overestimate against the global solve of the class
+        // stays <= 2% of F (resp. F·1 m), over column@10, slab@10, window@10, column@2 (free) and column@0 (anchored)
+        // of seed-42 759 and 876. Free: k=7 0.0220, k=8 0.0148. Anchored: k=6 0.0259, k=7 0.0175. Cost at k=8:
+        // 31-48 iterations, 1.1-2.5 ms (Blast's mass rows: 164-253 iterations, 4.8-14.3 ms).
+        free_hops: 8,
+        anchored_hops: 7,
+        tolerance: 1e-3,
+        max_iterations: 400,
+        max_subgraph_bonds: 8192,
+    ),
+    // Whole-body loads of a moving island (TASK-029 S5a): an island with a contact this tick (a start, or a contact
+    // still held) is solved as one free body over all its bonds (direct solve, the gravity metric) with d'Alembert's
+    // inertial loads m_i (g - a_i) of its measured motion and its contact forces. A bond breaks at limit_scale x its
+    // fatal limit. First guesses until the S5a probe sets them. A tick's solves stop at max_blocks_per_tick blocks past
+    // the first (S5b: a 2900-block part of s42/759 costs 46-50 ms per solve, scratch/s5b-probe-6.log; four towers
+    // overturned at once spiked the islands phase to 30 ms, scratch/s5b-collapse-4.log).
+    whole_body: (
+        limit_scale: 4.0, min_speed: 0.2, impact_seconds: 0.25, max_solves_per_tick: 4, max_blocks_per_tick: 1500,
+        // A whole-body decision breaks the bonds over their scaled limit whose ratio is at least break_band of the
+        // solve's largest (TASK-029 S5c): one elastic solution overstates what fails at once (759 struck into 758:
+        // the shaft 1.5-6 x over its limit, the contact ~1000 x; all of them broke 5274 of 9870 bonds). Sweep on that
+        // domino (scratch/s5c-band*.log), largest part of the tower at the end: ~0 -> 0.5%, 0.05 -> 0.2%, 0.1 -> 20%,
+        // 0.2 -> 47%, 0.3 -> 22%, 0.5 -> 89%, 1 -> 95%; no value leaves two large parts (no fold). First guess.
+        break_band: 0.2,
+        // The held contacts take the force and moment the loads leave by least squares; points spread over much
+        // less than moment_span_m take little of the moment (a box hit on a 265-block island resting on two
+        // contacts 0.1 m apart put 163 weights on them, scratch/s5c-box-8.log). First guess.
+        moment_span_m: 2.0,
+        // Contact capacity (TASK-029 S5d): a block carrying contact forces passes at most crush_factor x what its
+        // bonds carry in compression at their scaled fatal limit; past it the block crushes and the rest of the
+        // reaction stays in the falling body. First guess.
+        crush_factor: 1.0,
+        // Whole-body solves on the task pool, due max(solve_ticks, ceil(bonds / bonds_per_tick)) ticks after they
+        // start. First guess.
+        solve_ticks: 1, bonds_per_tick: 2500,
+        // Section cut (TASK-029 S5e): in the solve of a landing tick (a start whose load passed the impact filters, or
+        // a strike's hinge release) the storey section of the island's bending hump (the largest interior maximum of
+        // the section peaks, over 1) breaks across, so the part folds there. Seed-42 domino corpus (19 pairs,
+        // scratch/s5e-domino-all-*.log), domino / fold law: Off 15 / 1, Hump at every tick of a stop 12 / 4, Hump at
+        // the landing tick 14 / 8; tilted 30 m drops (11 members, s5e-fold-*.log) fold on 0 / 4 / 4. A cut of every
+        // section within break_band of the peak folded no drop.
+        section: Hump,
+    ),
+    // Hinges (TASK-029 S5b): a part of at least min_blocks cut off its stump whose centre of mass lies min_lever m
+    // past the stump's outer edge (the cut's contacts within edge_band of the outermost one along the lean) leaves
+    // pinned to the stump by a joint along that edge, and rotates towards the side that lost its support. The joint
+    // goes once the part turned release_angle_deg (felled chimneys break at 20-25 deg, research-collapse-natural.md
+    // S1), once its force passes release_force_weights x the body's weight, or after max_seconds. A rigid 100 m tower
+    // whose centre of mass is d past its edge turns as (d/h)(cosh(t/tau) - 1), tau ~ 2.7 s: 20 deg takes ~7 s at
+    // d = 3.6 m and ~9 s at d = 1.3 m (measured 3.4 deg at 5 s for d = 1.27 m on t30x2x2, scratch/s5b-probe-6.log).
+    // First guesses.
+    hinge: (
+        enabled: true, min_blocks: 32, min_lever: 0.5, edge_band: 1.0, release_angle_deg: 20.0,
+        release_force_weights: 4.0, max_seconds: 8.0,
+    ),
+    // A falling part on another building (TASK-029 S5c): its landing impulse on the other building's blocks is
+    // taken dynamic_factor times (a sudden load strains a structure about twice the static one: the column-loss
+    // dynamic increase factor ~2, research-collapse-natural.md S9), and while its
+    // contacts hold, weight_share of its weight rests on the blocks it touches in equal parts per contact, as loads
+    // of that building's gravity solve (set again past min_change of itself or move_m m). First guesses.
+    domino: (dynamic_factor: 2.0, weight_share: 1.0, min_change: 0.1, move_m: 0.5),
+    max_break_rounds: 3,
+    max_debris_speed: 20.0,
+    demolition_speed: 5.0,
+    // Rule PerBond over calibrated per-kind floors (S1c, scratch/s1c-calibrate-4.log `PROBE calib pick
+    // variant=StiffnessBlockJacobi`): per bond and mode, fatal = max(floor fatal, fatal_margin x rest),
+    // elastic = max(floor elastic, elastic_margin x rest), rest = the bond's own intact stress (precompute). Floor
+    // fatal = 2.0 x the kind/mode max at rest, floor elastic = floor fatal x elastic_margin / fatal_margin. Every city
+    // bond is held by its floor (rest <= max); the per-bond term only lifts buildings past the city max (slender
+    // synthetic towers: t40x1x1 reaches 2.19 x the city elastic limit at rest, which fails s2 under a per-kind
+    // table). Max at rest, solved through the runtime path (StiffnessBlockJacobi, f32, pruned, cold to
+    // precompute_tolerance 1e-6) over every building of seeds 1, 2 and 42 (3588 buildings, 4.40 M bonds), the
+    // building holding it, and the seed-42 argmax (`PROBE calib rest`):
+    //   ground      compression 32.85 MPa s2/b510 (s42 b626, 31.10)  tension 9.511 MPa s1/b852 (s42 b440, 8.095)  shear 0.8286 MPa s1/b1143 (s42 b509, 0.7978)
+    //   vertical    compression 57.34 MPa s42/b698  tension 33.48 MPa s1/b852 (s42 b1195, 29.31)  shear 4.302 MPa s42/b542
+    //   lateral     compression 3.518 MPa s42/b697  tension 3.487 MPa s42/b697  shear 1.109 MPa s42/b168
+    //   attachment  compression 2.264 MPa s1/b804 (s42 b142, 2.261)  tension 2.264 MPa s1/b804 (s42 b142)  shear 0.1347 MPa s1/b804 (s42 b142)
+    // Bound to the variant and to precompute_tolerance.
+    limits: (
+        ground: (
+            compression: (elastic: 61.006e6, fatal: 65.709e6),
+            tension: (elastic: 17.661e6, fatal: 19.023e6),
+            shear: (elastic: 1.5387e6, fatal: 1.6573e6),
+        ),
+        vertical: (
+            compression: (elastic: 106.48e6, fatal: 114.69e6),
+            tension: (elastic: 62.164e6, fatal: 66.955e6),
+            shear: (elastic: 7.9886e6, fatal: 8.6043e6),
+        ),
+        lateral: (
+            compression: (elastic: 6.5318e6, fatal: 7.0353e6),
+            tension: (elastic: 6.4747e6, fatal: 6.9738e6),
+            shear: (elastic: 2.0589e6, fatal: 2.2176e6),
+        ),
+        attachment: (
+            compression: (elastic: 4.2033e6, fatal: 4.5273e6),
+            tension: (elastic: 4.2033e6, fatal: 4.5273e6),
+            shear: (elastic: 0.25009e6, fatal: 0.26937e6),
+        ),
+    ),
+    // elastic_margin = max(1.1, 1 + 2 x warm_bound), warm_bound = 1.25 x 0.0642 (the worst warm bond-force error at
+    // `tolerance` after a level-0 corner column removal, t40x1x1, over the S1a full corpus; `PROBE calib bounds`).
+    // Pick among the 36 rule/margin combinations that pass s2 (intact holds), s3 (t30x2x2 holds without its interior
+    // ground column) and s4 (t30x2x2 and s42/759 undermined on +x and on -x fail towards that side): the most s1
+    // members (0 of 2 for every one: a slab that loses two corner columns does not fail by weight once s3 holds;
+    // t30x2x2 L15 0.633, t6x2x2 0.261 of fatal), then the smallest fatal_margin (loaded bonds stay breakable by
+    // weight), then robustness (the factor every limit could move before a scene flips: 1.226, set by s3 0.816;
+    // s4 759 1.434, t30x2x2 6.12). Alternative with the largest robustness: floor 1.75, fatal_margin 20 (1.513), but
+    // it gives every bond loaded past 9% of its kind max 20x its rest load, which no redistribution reaches.
+    calibration: (rule: PerBond, elastic_margin: 1.1605, fatal_margin: 1.25),
+    fragment: (
+        // Pattern: a broken block leaves as the cells of one library pattern (convex hull pieces, below); Cuboid:
+        // recursive box splits (pieces_per_block, min_piece_m, bias). A block leaving whole is one cuboid in both.
+        mode: Pattern, radius: 1.0, pieces_per_block: 4, min_piece_m: 0.15, bias: 0.5, spread_speed: 0.0,
+        // Islands of at most this many blocks leave as pieces, not island bodies (first guess).
+        rubble_island_blocks: 8,
+        // Columns broken by gravity in compression are crushed into pieces (owner run 2026-11-03: a
+        // tower undermined on its whole ground floor stood on its broken columns).
+        crush_columns: true,
+        // Debris budget: past this share of max_destruction_bodies (pieces) or max_islands_in_flight (islands),
+        // the oldest slow ones (asleep, or slower than evict_speed m/s for evict_seconds) merge into their
+        // building's rubble early, so a falling part or a crushed column always finds room. A part released at
+        // rest passes 0.5 m/s after 0.05 s of fall. First guesses.
+        evict_above: 0.75,
+        evict_speed: 0.5,
+        evict_seconds: 0.5,
+        // Pattern library (mode: Pattern), generated and its hulls cooked once at load: 24 patterns of 4-6 cells,
+        // every second and third one crowded around a corner or a face point. min_site_gap bounds the smallest cell:
+        // without it (sites only 1e-3 apart) the smallest cell was 1e-6 of the block. 4-6 instead of 8-14 (2026-11-05,
+        // release, windowed, i9-11900K, seed 42, --vfx full, 2 runs each): laser sweep on 756 frame p99 23.1-23.2 ->
+        // 20.2-20.6 ms, onset-window max tick 12.9-15.3 -> 10.4-10.7 ms, pieces made 6058 -> 4320; four-tower burst
+        // frame p99 31.5-32.3 -> 27.7-29.6 ms, onset max tick 18.6-19.0 -> 12.6-13.0 ms, but its tick p95 13.5-13.7 ->
+        // 14.9 ms (debris budget eviction). Peak live pieces: laser 3136 -> 3103-3110, burst at the 4096 cap in both.
+        patterns: (
+            count: 24, seed: 29, sites_min: 4, sites_max: 6, dense_share: 0.6, dense_radius: 0.35,
+            min_site_gap: 0.08, kinds: [Uniform, Corner, Face],
+        ),
+    ),
+)

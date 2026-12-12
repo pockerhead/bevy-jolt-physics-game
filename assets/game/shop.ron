@@ -1,0 +1,6 @@
+// Hero shop (GDD §3, §4): heroes unlock in order for points. The Brawler is always unlocked and
+// has no price; the Flyer can be bought only after the Technician. First-guess prices in points.
+(
+    technician: 20000,
+    flyer: 45000,
+)

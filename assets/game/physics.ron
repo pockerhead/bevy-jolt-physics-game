@@ -1,0 +1,64 @@
+// Physics world of `oxijolt-bevy` (Jolt). First guesses, to be measured on the target machine.
+// The physics tick is the plugin's fixed step (Bevy `Time<Fixed>`, 64 Hz by default).
+(
+    // Jolt job system: `JoltPool` runs `workers` Jolt threads plus the stepping thread;
+    // `BevyCompute` runs the jobs on Bevy's compute task pool; `SingleThreaded` runs everything
+    // on the stepping thread; `JoltPoolShare` runs `percent` of the logical CPU threads as
+    // workers (at least 1). Half is the owner's choice (2026-11-04; 8 workers on the i9-11900K
+    // 8C/16T). Measured before (TASK-029 S5b, release, the model D multi-collapse probe of
+    // seed-42 759/819/622/876, 40 s): native step p50/p95 4.19/6.92 ms at 3 workers, 2.90/4.66 at
+    // 6, 2.64/4.26 at 8; tick p95 15.14 / 13.08 / 12.71 ms; the debris counters equal for 3, 6
+    // and 8 (scratch/s5b-collapse-w{3,6,8}-1.log).
+    jobs: JoltPoolShare(percent: 50),
+    // m/s², Y up.
+    gravity: (0.0, -9.81, 0.0),
+    // Collision steps per fixed tick, 1..=4.
+    substeps: 1,
+    // Solver iterations per collision step.
+    velocity_steps: 10,
+    position_steps: 2,
+    // m: allowed contact penetration; the box rest-depth gate tolerance derives from it.
+    penetration_slop: 0.02,
+    // World capacity: bodies, broad-phase pairs, contact constraints. Jolt drops whatever does not
+    // fit ("anything else will fall through the world", Jolt/Physics/PhysicsSystem.h:54-55) and
+    // the plugin reports it as an incomplete step.
+    // - max_bodies: proving_ground.ron max_boxes (2048) + throw.max_live (64) + ground + stand-in + the
+    //   proving-ground building (490) + destruction.ron 2 x max_destruction_bodies (4096) + max_islands_in_flight
+    //   (64) = 6764, checked by the loader; plus one static compound root and at most one static rubble root per
+    //   city building (2 x 1051-1320 on the golden seeds), checked when the compounds spawn. 16384 leaves room for 4810
+    //   buildings. Measured (TASK-024 P1, release, i9-11900K):
+    //   the intact city holds 1219 / 1322 / 1053 native bodies on seeds 42 / 1 / 2 (roots + ground + stand-in).
+    // - max_contact_constraints: Jolt makes one constraint per contact manifold (up to 4 points,
+    //   ContactConstraintManager.h:81); a box-box pair gives one. The worst pile at max_boxes, every
+    //   batch dropped on one spot, measured: 2048 boxes drop contacts at 5120 and keep them at 6144
+    //   (<= 3 per box; the owner's 2026-11-02 run dropped at ~3500 boxes with 10240, 2.9 per box).
+    //   Twice that, 6 per box: 6 x 2048 = 12288. A pile of 91 batches (5824 boxes) does not fit,
+    //   which is why max_boxes caps it. oxijolt accepts up to 2^20.
+    //   The proving-ground building (TASK-021; oxijolt-bevy f525e96, release, i9-11900K, JoltPool(workers: 3)):
+    //   its triggered collapse (GroundLines(3)) alone needs 513..768; collapsing beside the worst 2048-box
+    //   pile it needs 5633..5888 (the contact constraint buffer fills at 5632). 2 x 5888 rounded up to a
+    //   multiple of 1024 is 12288, and half of both buffers (6144, 32768) stays complete in that scene.
+    // - max_body_pairs: Jolt wants it "much higher than the max amount of contact points"
+    //   (PhysicsSystem.h:54); 65536 is 5.3 x 12288 and the pile gate checks it never fills.
+    // Memory (Jolt 5.6, x64: 480 B per constraint in the step buffer + 4 B index, 164 B per cached
+    // manifold, 40 B per cached body pair; ContactConstraintManager.cpp:295-305, 734-764):
+    // per step 12288 x 484 B = 5.7 MiB from the 10 MiB temp allocator; two manifold caches
+    // 2 x (65536 x 40 + 12288 x 164) B = 8.8 MiB, allocated once. 10240 cost 4.7 + 8.2 MiB.
+    max_bodies: 16384,
+    max_body_pairs: 65536,
+    max_contact_constraints: 12288,
+    // Most breakable welds one physics step breaks, the most severe first. First guess: the destruction
+    // spike saw 60-435 breaks per step in a free collapse (docs/research/destruction-spike.md §2.2); the cap
+    // spreads a collapse over steps. Owner's eye.
+    max_breaks_per_step: 64,
+    // Fixed-loop catch-up of the windowed game, 1..=16: `Time<Virtual>` advances at most this many fixed
+    // ticks per frame (62.5 ms at 64 Hz for 4), so a heavy frame plays as brief slow motion instead of a
+    // hitch of catch-up ticks; Bevy's own cap is 250 ms (16 ticks). Headless runs drive the clock
+    // themselves and are not capped. Orchestrator decision (TASK-029 S7, reversible by the owner). Measured
+    // (release, i9-11900K, RTX 4070 Ti, model D): windowed `--perf-frames 12000 --perf-undermine 759,819,622`
+    // (4 towers), 16 -> 4: frame p99/max 32.1/93.6 -> 30.5/66.6 ms, update max 86.4 -> 64.9 ms, the slowest
+    // updates ran 5-6 ticks -> 4 (scratch/s7-windowed-cu{16,4}-1.log); headless multi-collapse probe on the wall
+    // clock (60 Hz pacing), 8 towers: frame p95/p99/max 82/218/283 -> 65/73/82 ms, simulated over wall time
+    // 0.995 -> 0.985; 4 towers headless: no frame over 37 ms, the cap never acts (s7-catchup-real*-1.log).
+    catch_up_ticks: 4,
+)

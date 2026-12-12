@@ -1,0 +1,8 @@
+# Golden minimap raster hashes: "seed 0xhash", one per line; style is the literal in tests/minimap.rs.
+# Changes only together with an intended change of the generator, the rasterizer or assets/world/city.ron.
+# Update with the bless procedure: raster_marks_known_places green, then
+#   cargo test -p citygen --test minimap -- --ignored bless_print_minimap_golden --nocapture
+# and paste the printed lines here by hand.
+1 0x46a40a57cada8a34
+2 0x1431d3a16c1834d4
+42 0x0f9f41033eac23da

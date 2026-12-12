@@ -1,0 +1,43 @@
+// City look. Colors are sRGB (r, g, b) in [0, 1]. Glass is opaque for now; no per-kind tint.
+(
+    clear_color: (0.74, 0.82, 0.92),
+    palette: (
+        asphalt: (0.18, 0.18, 0.20),
+        curb: (0.70, 0.70, 0.68),
+        sidewalk: (0.60, 0.60, 0.58),
+        park: (0.30, 0.55, 0.25),
+        plaza: (0.72, 0.68, 0.60),
+        lot: (
+            downtown: (0.55, 0.55, 0.56),
+            commercial: (0.60, 0.58, 0.55),
+            residential: (0.38, 0.58, 0.30),
+            industrial: (0.45, 0.43, 0.40),
+        ),
+        concrete: (0.66, 0.65, 0.62),
+        steel: (0.45, 0.47, 0.50),
+        glass: (0.18, 0.24, 0.32),
+        // Proving ground: the stand-in capsule and the debug boxes.
+        stand_in: (0.85, 0.35, 0.15),
+        proving_box: (0.80, 0.70, 0.20),
+        // The S6 spider (first guess, dark brown).
+        spider: (0.22, 0.15, 0.10),
+        // Model D fragment pieces (TASK-029): fresh cut faces, a lighter raw concrete (first guess). Drawn on the
+        // block's own material by a per-vertex tint (fragment_cut / block colour), so glass cut faces stay glossy.
+        fragment_cut: (0.80, 0.78, 0.72),
+    ),
+    glass: (perceptual_roughness: 0.12, reflectance: 0.5),
+    // Sun: illuminance in lux, elevation above the horizon and azimuth around +Y in degrees.
+    sun: (illuminance: 10000.0, elevation_deg: 45.0, azimuth_deg: -30.0, shadows: true, shadow_max_distance: 350.0),
+    ambient_brightness: 300.0,
+    // Linear distance fog, m.
+    fog: (start: 400.0, end: 1400.0),
+    // Model D (TASK-029): a damaged building of at most this many blocks rebuilds its meshes on the main thread in
+    // the update its static mask changed, so a fragment block disappears in the frame its pieces appear. Larger
+    // buildings keep the async rebuild (one frame or more of a double). Measured (S3a, scratch/s3a-delay-1.log,
+    // release, i9-11900K): seed-42 876 (5851 blocks, the largest building) 0.70 ms, 759 (3488) 0.21 ms, 541 (2468)
+    // 0.15 ms, all under the 2 ms rule, so every seed-42 building rebuilds on the main thread.
+    sync_rebuild_blocks: 6000,
+    // HDR + Bloom on the game camera (TASK-031, decision 2026-11-04): lit dust and glass glints need it. Bevy's
+    // `Bloom::NATURAL` with this intensity (its default 0.15); `--vfx off` turns both off.
+    bloom: Some((intensity: 0.15)),
+)

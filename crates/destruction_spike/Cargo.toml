@@ -1,0 +1,10 @@
+[package]
+name = "destruction_spike"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Measurement spike: block towers on oxijolt fixed constraints (no Bevy)"
+
+[dependencies]
+oxijolt = { git = "https://github.com/pockerhead/oxijolt", rev = "ac0c44ae71c7eb214991739fb5621d3e67193ccb" }

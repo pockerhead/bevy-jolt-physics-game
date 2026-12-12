@@ -1,0 +1,25 @@
+[package]
+name = "game"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "collapse"
+path = "src/main.rs"
+
+[dependencies]
+bevy = { workspace = true }
+bevy_hanabi = { version = "=0.20.0", default-features = false, features = ["3d"] }
+citygen = { path = "../citygen" }
+etcetera = "=0.11.0"
+monster = { path = "../monster" }
+oxijolt-bevy = { git = "https://github.com/pockerhead/oxijolt-bevy", rev = "2631524", features = ["character"] }
+ron = { workspace = true }
+serde = { workspace = true }
+stress = { path = "../stress" }
+structure = { path = "../structure" }

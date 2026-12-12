@@ -1,0 +1,203 @@
+// Model C destruction in the city (TASK-024): every city building is one static compound body with
+// one collider child per structure block. Meters, seconds, kg. Values marked "first guess" have no
+// measurement yet.
+(
+    // Destruction model (TASK-029): C (damage zones of welded dynamic blocks) or D (bond graph with a stress solver, no
+    // welds: stress.ron; shipped since TASK-031, owner 2026-11-04). C stays selectable with `--destruction-model c`;
+    // `--destruction-model <c|d>` overrides the file, read once when the App is built.
+    model: D,
+    // false leaves the city buildings render-only (no colliders, no destruction), as before TASK-024.
+    city_compounds: true,
+    // Compound children spawned per fixed tick, at least one whole building per tick. Measured (TASK-024 P1,
+    // release, i9-11900K, JoltPool(workers: 3), seed 42, 535 981 blocks): 4096 / 16384 / 65536 / all at once
+    // take 149 / 36 / 10 / 2 ticks, and the slowest ordinary tick costs ~8 / ~12 / ~44 / 351 ms. At any size,
+    // the tick at which the children pass 2^18 and 2^19 costs 14-22 and 25-35 ms: the plugin's
+    // CompoundMember insert grows its archetype table (a plugin follow-up, not tunable here). 16384 is the
+    // largest size whose ordinary ticks stay under the 15.6 ms tick; the city takes 0.4 s of ticks. Re-measured
+    // (TASK-026, oxijolt-bevy 0bbbba9, FixedChildPoses on every root): worst creation tick 18 / 24 / 50 / 296 ms
+    // (was 26 / 35 / 44 / 351); at 16384 the ordinary ticks are 10-14 ms, the worst 24 ms.
+    compound_blocks_per_step: 16384,
+    // Most live dynamic zone blocks; a hit that would exceed it is refused (with a warning). Live bodies are
+    // awake, resting less than lifetime.rest_seconds, waiting for their building's op, or welded to their
+    // building's static root; resting debris leaves the count when it merges into rubble, removed debris when
+    // it is killed (lifetime). The perf hit wakes 850 blocks and 9 islands. First guess.
+    max_destruction_bodies: 4096,
+    // Most live island bodies (dynamic compounds cut off the ground), counted over every building with the
+    // islands still pending; a hit or a break check that would pass it is refused. Measured (TASK-024 P3): an
+    // axis hit on level 2 of a 30-floor 1x1-bay tower cuts 5 islands (4 of one block). Live as in
+    // max_destruction_bodies. First guess.
+    max_islands_in_flight: 1024,
+    // Depth of the inert sentinel child under each compound root (inside the ground slab), m. It keeps a
+    // compound from ever losing its last child (the plugin refuses that with EmptyParent). Must lie in
+    // (0.05, ground_thickness - 0.05) of proving_ground.ron.
+    sentinel_depth: 1.0,
+    // Debug hit (key J): zone radius, distance ahead of the camera focus, height above the ground, the
+    // push given to the zone's bodies (m/s²) for `push_steps` fixed ticks once the zone arms. The push is
+    // the damage: a weld holds at least 5x its static load, so weight alone never breaks one. A body stops
+    // being pushed once no weld ties it to the building. push_acceleration measured (TASK-024 P3, release,
+    // axis hits radius = footprint + 0.5 m on 30-floor 1x1/2x2 and 40-floor 1x1 towers, levels 0 and 2):
+    // 2000 severs every member but t40x1x1 level 0, 2500 severs all; 3000 ships. At 6000 freed blocks of
+    // every member fly 1-4 km, off the ground square; at 3000 those of the 2x2 tower still do (owner's eye).
+    // radius, reach, height, push_steps: first guesses.
+    hit: (radius: 3.0, reach: 6.0, height: 1.8, push_acceleration: 3000.0, push_steps: 8),
+    // Destruction welds: consecutive over-limit steps before a break, steps after the last op at which
+    // a zone arms if it has not fallen asleep, per-weld solver overrides (None = world solver).
+    // confirm_steps: first guess from the proving-ground building (TASK-021). Measured (TASK-024 P2, release,
+    // 30-floor towers 1x1 and 2x2 bays, non-severing zones of 2-26 blocks on floors 1 and 16, no push):
+    // every zone sleeps 32 steps after its commit, so it arms asleep; no weld load ever exceeds 0.09 of
+    // max_force (ground 0.02, vertical 0.02, lateral 0.01, attachment 0.09), no break in 20 s with either
+    // solver. arm_after_steps 64 is only the fallback for a zone that never sleeps. 40/2 keeps the zone
+    // drift at 1 mm against 8-11 mm with the world solver, at the same update cost.
+    welds: (
+        confirm_steps: 3,
+        arm_after_steps: 64,
+        solver: Some((priority: 0, velocity_steps: 40, position_steps: 2)),
+    ),
+    // Debris lifetime: a zone or island body asleep for rest_seconds, with no live weld path to its building's
+    // static root, merges into the building's static rubble compound (one per building); a body whose centre
+    // falls kill_depth m under the ground plane or leaves the ground square is removed with its welds.
+    // kill_depth must exceed proving_ground.ron ground_thickness. First guesses: Jolt's 0.5 s before sleep plus
+    // margin, and well under the slab; the owner tunes on the run. Measured (TASK-027, release, i9-11900K,
+    // JoltPool 3 workers, seed 42): 10 collapse hits leave 36527 rubble blocks; fixed tick p50/p95 1.38/1.48 ms
+    // intact, 2.02/2.18 ms with that rubble. Re-measured (TASK-026, oxijolt-bevy 0bbbba9, FixedChildPoses on the
+    // building, island and rubble roots, no-move rule on): intact 0.27/0.33 ms; 10 hits leave 30631 rubble blocks,
+    // tick 2.34/2.54 ms with 1769 bodies (S0 alone, no-move rule off: 28676 blocks, 1.43/2.00 ms with 870 awake);
+    // merge updates p50 2.8-8.9 ms, p95 up to 10.6 ms, max 26.8 ms (merges come in many smaller batches: 361-744
+    // merge ticks per hit against 18-46). The update that merges (and the next, where the rubble rebuild
+    // lands) costs p50 4.4-10.1 ms, p95 up to 11.6 ms, max 20.9 ms over a 15.6 ms tick (the plugin's compound
+    // refresh is quadratic in the rubble's children). Most collapse debris rests within 25-115 s; the long tails
+    // (after building 626 is hit: 556 bodies awake for the whole 128 s wait; after 821: 68) are a contact island
+    // that never falls asleep, kept awake by a body jittering in place inside the pile (3.7 m/s, under 2 mm of
+    // motion per second), not merges: wakes on merge and rebuild updates are 108 of 1534 in that wait.
+    // still_m / still_seconds: a body whose position stays within still_m of an anchor for still_seconds also
+    // counts as resting, awake or not (the jittering pile above). Measured (TASK-026, same probe, 10 hits):
+    // the bodies left awake at the end of a hit's wait fall from 884 / 870 (no-move rule off) to 9 / 42;
+    // the first five waits end with none, and one hit is refused for the cap instead of two. 4 s keeps a merge
+    // clear of Jolt's own sleep (0.5 s inside a 15 mm sphere). still_creep_m: the still clock restarts each time
+    // the body gets still_creep_m farther from its anchor than at the last restart, so a still body that starts
+    // to move waits still_seconds again. What still merges: a drift under still_creep_m / still_seconds
+    // (0.6 mm/s), and a body moved less than still_creep_m (2.5 mm) since its clock started; that motion is
+    // frozen into the rubble. A jitter inside a fixed envelope restarts the clock at most still_m / still_creep_m
+    // times per anchor.
+    lifetime: (rest_seconds: 2.0, kill_depth: 10.0, still_m: 0.01, still_seconds: 4.0, still_creep_m: 0.0025),
+    // Pile sleep (TASK-045, model D only; model C ignores it). A pile is debris touching debris (fragment pieces and
+    // island bodies linked by contacts). It is put to sleep whole, once, when every awake member stayed within
+    // still_m of an anchor for still_seconds; Jolt alone keeps a whole pile awake while a few members rock in it
+    // (TASK-043 S7: 81-86% of ~3000 pieces awake in quiet seconds, 93-95% of them passing their own sleep test).
+    // 0.02 / 0.5 = 4 cm/s is the slowest motion that still counts as moving: a first guess, to be measured. Speed
+    // is no test: jittering pieces move at m/s with under 2 mm of net motion (TASK-043 S7). mode: Off (no pile
+    // sleep), Hold (a slept pile's members never merge by their rest; they leave by eviction or once woken),
+    // Whole (Hold, and a pile asleep for lifetime.rest_seconds goes into rubble whole in one tick, large islands
+    // apart, which stay bodies; or it stays a sleeping dynamic pile when a member rests on neither the ground nor
+    // rubble: taking part of a touching pile would wake the rest).
+    pile_sleep: (mode: Whole, still_m: 0.02, still_seconds: 0.5),
+    // Impact damage: a contact of a flagged body (thrown box, falling island) on a static block of a building
+    // wakes a zone around that block when Jolt's impulse estimate exceeds min_impulse (N·s) and the speed change
+    // it gives the impactor (impulse / impactor Mass) is at least min_speed (m/s). A resting body gets an
+    // estimate of g·dt = 0.153 m/s at 64 Hz whenever the building it rests on is rebuilt (TASK-026 plan review
+    // probe); the floor stays well above it. Zone radius = min_radius · (impulse / min_impulse)^radius_exponent,
+    // clamped to [min_radius, max_radius] m; impact zones are pushed at push_acceleration m/s² (0 = no push)
+    // along the impact. At most max_per_step impacts per fixed tick, max_per_building_per_step per building,
+    // none while a building has max_queued_per_building hits waiting. Measured (TASK-026 P1, release): a thrown
+    // box's estimate is its mass times its normal approach speed (impulse / box mass = 9.9, 19.5, 29.2, 43.8 at
+    // 10, 20, 30, 45 m/s on every tower); the shipped 20 t box at 30 m/s gives 5.8e5 N·s on a window, 2.9e5 on a
+    // slab edge. Severed at level 15 (axis, reach + 0.5 m, hit push 3000; a pushed zone holds no island), the
+    // tops of t30x1x1, t30x2x2 and t40x1x1 land on their remainders at 2.4e6-2.4e7 N·s, 3.2-27.6 m/s; the 1.4 t
+    // one-block pieces that touch a remainder reach 1.6e4 N·s, debris settling stays <= 6.4e3; starts within 4
+    // steps of a remainder rebuild reach 0.62 m/s when no real landing is among them. min_impulse 1e5 sits x15
+    // over settling, x5.8 under the box, x24 under the lightest landing; min_speed 1.0 is x1.6 over the rebuild
+    // starts. push_acceleration 3000 = the hit push. Floors lost below the cut with these values (P1): t30x1x1
+    // 3 (levels 12-14), t30x2x2 3 (12-14), t40x1x1 4 (11-14): the top lands once and the cascade stops there.
+    // The seed-42 city towers 541, 626, 759, 622 throw their tops sideways (13-190 m/s, contacts of the pushed
+    // 20 m sever sphere, not welds); they lose the sever zone, and 541/759/622 3 more blocks below the cut
+    // from one impact of a smaller piece (K1, tests/it/model_c_kick.rs).
+    impact: (
+        min_impulse: 100000.0,
+        min_speed: 1.0,
+        min_radius: 1.5,
+        max_radius: 4.0,
+        radius_exponent: 0.5,
+        push_acceleration: 3000.0,
+        max_per_step: 8,
+        max_per_building_per_step: 2,
+        max_queued_per_building: 4,
+    ),
+    // Windowed perf run: `Some((building: n, after_steps: s, radius_margin: m, level: l))` hits city building n
+    // on its axis at the mid height of level l's columns (radius = footprint radius + m; 0.5 m is the severing
+    // hit of the island gates, TASK-024 P3; the shipped push) s fixed ticks after the frame sampling starts, with
+    // the compounds done; the ticks before are the intact-city bucket. 756 is the narrowest seed-42 building of
+    // at least 30 floors (the city determinism gate's building); 640 ticks = 10 s intact; level 15 severs it near
+    // mid height so its top falls onto the lower floors (the 30-floor cascade, TASK-026). Measured (TASK-026,
+    // release, i9-11900K, JoltPool 3 workers, seed 42, windowed, 12000 frames, scratch/s6-perf-windowed.log): 1637
+    // ticks after the hit, native step p50/p95/max 1.95/3.19/4.82 ms, whole tick 4.20/5.23/18.08, update
+    // 1.53/5.85/19.42; the 1038 updates that merge rubble or land its rebuild 2.06/5.98/7.01 ms (no merge spike
+    // over a frame, so merges are not coalesced); 939 zone blocks, 47 islands, 2367 breaks, 12 impacts, 719
+    // merges; 6 levels below the cut lost a static block (9-14): floors_down counts every block below level 15
+    // that left the static compound, the sever zone included (its radius spans several levels), so it is not the
+    // depth of the cascade; the cascade's own hits are the 12 impacts. Intact city in the same run: tick 2.53/2.87.
+    // `--perf-scene laser` (windowed perf run): when the collapse hit would fire, the hero stands on the ground
+    // `standoff_m` m beyond the reach of `collapse.building` instead, on the first side whose eye rays reach the
+    // building, and fires the eye laser at that facade. The aim sweeps horizontally across the facade width
+    // (`reach x sin(2 pi t / sweep_seconds)`, clamped to the facade) while its height falls linearly from `top_m`
+    // to `bottom_m` (m above the building frame) over `descend_steps` fixed ticks: the owner's sweep across the
+    // building. It then keeps sweeping at `bottom_m` along the ground-floor columns until `fire_steps` (the
+    // collapse onset) and stops. First guesses for a reproducible scene (TASK-038), except `standoff_m`: at 20 m
+    // the hero stood inside a neighbour of 756 on all four sides (its eye rays met the neighbour first); at 4 and
+    // 8 m side -X of the frame is open (seed 42).
+    perf: (
+        collapse: Some((building: 756, after_steps: 640, radius_margin: 0.5, level: 15)),
+        laser: Some((standoff_m: 8.0, top_m: 24.0, bottom_m: 1.2, sweep_seconds: 4.0, descend_steps: 1280, fire_steps: 1920)),
+        // `--perf-scene steady` (windowed perf run, harness config): the trigger (the collapse hit with
+        // `--perf-undermine`) is wave 0; each wave of `waves` undermines the level-0 columns of its city buildings
+        // `after_steps` fixed steps after the trigger. After the last wave the scene runs `settle_steps` (debris
+        // comes to rest), `idle_steps` (the hero stands still) and `walk_steps` (the hero walks from `from` to `to`,
+        // world x, z in m, and stops there). Smoke runs (seed 42, TASK-043): wave 1 (625, 626, 627, about
+        // (-145..-106, 111..146), 960 steps after the trigger) fills the cap to 4096 live pieces; by the end of the
+        // settle 625's field holds ~1040 live pieces over x -137..-71, z 93..204, and the walk crosses it
+        // diagonally (~98 m, ~16 s at walking speed) through live debris.
+        steady: Some((waves: [(after_steps: 960, buildings: [625, 626, 627])], settle_steps: 1920, idle_steps: 1920, walk_steps: 1280, walk: (from: (-125.0, 95.0), to: (-100.0, 190.0), sprint: false))),
+        // `--perf-scene many` (windowed perf run, harness config, first guesses, seed 42): the steady scene's waves
+        // over many buildings, for the tick cost after many collapses. Wave 1 is the steady scene's (625, 626, 627);
+        // wave 2 comes 2560 steps later (an early quiet gap after the first few collapses); then 3 buildings every
+        // 320 steps: the 60 buildings nearest 625 by centre distance (ties by index) other than the trigger (756),
+        // the `--perf-undermine` ids of the runs (759, 819, 622) and wave 1, picked from `citygen::generate(42, ..)`
+        // with the shipped city; 63 wave buildings in all. Then settle, idle and a short walk over 625's field.
+        many: Some((waves: [
+            (after_steps: 960, buildings: [625, 626, 627]),
+            (after_steps: 3520, buildings: [698, 628, 700]),
+            (after_steps: 3840, buildings: [630, 637, 702]),
+            (after_steps: 4160, buildings: [629, 623, 699]),
+            (after_steps: 4480, buildings: [638, 701, 636]),
+            (after_steps: 4800, buildings: [632, 543, 703]),
+            (after_steps: 5120, buildings: [561, 624, 697]),
+            (after_steps: 5440, buildings: [633, 635, 704]),
+            (after_steps: 5760, buildings: [705, 544, 631]),
+            (after_steps: 6080, buildings: [560, 706, 634]),
+            (after_steps: 6400, buildings: [557, 708, 550]),
+            (after_steps: 6720, buildings: [545, 555, 551]),
+            (after_steps: 7040, buildings: [763, 546, 707]),
+            (after_steps: 7360, buildings: [559, 556, 554]),
+            (after_steps: 7680, buildings: [558, 547, 549]),
+            (after_steps: 8000, buildings: [761, 758, 639]),
+            (after_steps: 8320, buildings: [640, 620, 552]),
+            (after_steps: 8640, buildings: [643, 718, 644]),
+            (after_steps: 8960, buildings: [548, 642, 696]),
+            (after_steps: 9280, buildings: [762, 719, 553]),
+            (after_steps: 9600, buildings: [619, 575, 445]),
+        ], settle_steps: 1920, idle_steps: 1920, walk_steps: 640, walk: (from: (-125.0, 95.0), to: (-100.0, 190.0), sprint: false))),
+    ),
+    // Collapse cues (TASK-031, model D only; model C ignores them): the destruction facts of a fixed tick merged
+    // into cues for the dust and debris effects, per body, material and cell of `cell_m` (m) in the body's frame.
+    // Per kind, merges with a magnitude below `min` are dropped and at most `max_per_tick` of the largest are
+    // kept. Units of `min`: breaks in bonds, fragments / separations / splits in kg of structure mass, landings
+    // and impacts in N·s of normalised contact impulse (the shipped ball carries ~2.7e6 N·s). First guesses.
+    cues: (
+        cell_m: 2.0,
+        breaks: (min: 1.0, max_per_tick: 64),
+        fragments: (min: 0.0, max_per_tick: 64),
+        separations: (min: 0.0, max_per_tick: 16),
+        splits: (min: 0.0, max_per_tick: 16),
+        landings: (min: 2000.0, max_per_tick: 16),
+        impacts: (min: 200.0, max_per_tick: 16),
+    ),
+)

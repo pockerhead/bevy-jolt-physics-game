@@ -1,0 +1,25 @@
+// Session defaults; `--seed` and `--perf-frames` on the command line override them.
+(
+    seed: 42,
+    // Render-ready probe and frame-time measurement (`--perf-frames N`). `physics_boxes` dynamic boxes are
+    // dropped at `site` when sampling starts; the run then also reports the native physics step time.
+    // With `building`, the proving-ground building spawns at the same time and its collapse trigger fires
+    // `collapse_after_steps` native steps (64 Hz) later; the step time is then also reported per phase. The intact
+    // bucket skips the first `intact_after_steps` (spawn jolt, weld arming at step 64, box batch landing in about
+    // 1.3 s) and covers the next 10 s, the gated intact window; the collapse needs about 20 s more, so pass
+    // `--perf-frames` for at least 32 s of frames. The `PERF physics` line then includes the building's 490 bodies.
+    perf: (
+        warmup_frames: 120,
+        render_ready_timeout_s: 120.0,
+        physics_boxes: 500,
+        building: true,
+        intact_after_steps: 128,
+        collapse_after_steps: 768,
+        // World (x, z) where the boxes drop and from which the building spawns (plus `building.offset` of
+        // proving_ground.ron), m: the site nearest the origin, on a 10 m grid, whose drops miss every city
+        // building of seed 42 (`probe_perf_site` in crates/game/tests/city/model_c.rs; the gate
+        // `perf_site_is_clear_of_the_city` checks it). The stand-in's start (0, 0) put 93 of 500 boxes and the
+        // building inside city buildings (TASK-024).
+        site: (20.0, 200.0),
+    ),
+)

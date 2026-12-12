@@ -1,0 +1,63 @@
+// Bond threshold rule (owner, TASK-002; docs/research/destruction-spike.md §2.1 and Conclusion 3):
+//   material_force = effective_strength_pa × contact_area_m2 × strength_scale
+//   max_force      = max(material_force, static_margin × static_load)     static_margin >= 5 (validated law)
+//   max_torque     = max_force × lever_arm,  lever_arm = half the smaller side of the contact rectangle
+// static_load is the deterministic weight-above estimate of the generator, never a one-tick solver readout.
+// The game (proving-ground building, TASK-021) breaks welds on max_force only and ignores max_torque: the
+// welded block frame carries larger bending moments at rest (measured 1.0-10 x max_torque on intact towers),
+// so this torque rule would break an intact building. A bending-capacity torque rule is a later task.
+// Structural bond strength = min of the two blocks' failure_strength_pa; ground bond = the column's;
+// facade attachment = min(facade block, host column, joint strength_pa).
+// No published Jolt game/demo material tuning for breakable constraints was found (searched 2026-11-01: Jolt 5.6
+// docs "Breakable Constraints", Jolt discussions #1077 and #1714, ezEngine Jolt constraint docs). strength_scale
+// is a game calibration choice, 1.0 until measured in the physics slice.
+(
+    gap: 0.05,                 // > Jolt speculative distance 0.02: an intact part has no contacts
+    contact_tolerance: 0.001,
+    min_contact_overlap: 0.05,
+    bay_span: 4.0,
+    strength_scale: 1.0,
+    static_margin: 5.0,
+    column: (width: 0.4, material: Concrete),
+    slab: (thickness: 0.3, material: Concrete),
+    facade: Some((
+        thickness: 0.2,
+        sill_height: 0.9,
+        panel_material: Concrete,
+        window_material: Glass,
+        panel_joint: Mortar,
+        window_joint: GlazingSealant,
+    )),
+    materials: (
+        // Sika, Sikacrete-6000 Geo Hybrid product data sheet, 2025-02 (p.2), 73 °F / 23 °C, 50 % RH:
+        // density 142 lb/ft³ = 2274.623 kg/m³; 28 d compressive 48.3 MPa (ASTM C39); 28 d flexural 4.8 MPa
+        // (ASTM C78); 28 d splitting tensile 4.1 MPa (ASTM C496). Failure proxy = splitting tensile 4.1 MPa.
+        // https://usa.sika.com/dms/getdocument.get/2032fc5d-a422-435b-8b06-4b9c4e361db5/sikacrete-6000-geohybrid.pdf
+        // friction: ACI 318-19 Table 22.9.4.2, concrete placed against hardened concrete not intentionally
+        // roughened, mu = 0.6 (lambda = 1). A shear-friction design coefficient used as a proxy for block-on-block
+        // sliding; table value as recalled, not re-opened in this task.
+        concrete: (density_kg_m3: 2274.623, failure_strength_pa: 4.1e6, friction: 0.6),
+        // Weerg S355J2 datasheet v2.1 (p.1, ISO 6892): yield 355 MPa, ultimate tensile 510 MPa. Failure proxy =
+        // yield 355 MPa. Density 7850 kg/m³ (same sheet / EN 10025 nominal).
+        // https://www.weerg.com/hubfs/Datasheets/Datasheets%202024/ENG/EN_AcciaioS355J2.pdf
+        // friction: mild steel on mild steel, dry, static 0.74, the value of the common engineering friction tables
+        // (e.g. The Engineering ToolBox, "Friction and Friction Coefficients"); source not re-opened in this task.
+        steel: (density_kg_m3: 7850.0, failure_strength_pa: 355.0e6, friction: 0.74),
+        // Pilkington ATS-129, 09/2026 (p.1): density 156 lb/ft³ (2500 kg/m³); annealed mean MOR 41 MPa (60 s load,
+        // weathered, 50 % breakage); design stress 19 MPa at 0.8 % breakage is not a measured strength.
+        // Compressive ~1000 MPa (Dualseal glass properties, p.1). Failure proxy = MOR 41 MPa.
+        // https://www.pilkington.com/-/media/pilkingtonredesign/downloads/usa/architectural/technical-bulletins/ats-129---properties-of-soda-lime-silica-float-glass.pdf
+        // https://dualsealglass.co.uk/wp-content/uploads/2022/06/2207_dualseal_EN_3.pdf
+        // friction: 0.9, first guess, unverified (clean dry glass on glass is commonly tabulated near 0.9-1.0).
+        glass: (density_kg_m3: 2500.0, failure_strength_pa: 41.0e6, friction: 0.9),
+    ),
+    joints: (
+        // Sika, same sheet: 7 d tensile adhesion 1.65 MPa, failure in concrete (ASTM C1583). Used as the
+        // panel-to-frame interface strength: an explicit approximation.
+        mortar: (strength_pa: 1.65e6),
+        // Dow DOWSIL SJ268 structural silicone sealant, typical tensile strength 1.5 MPa (product page, no test
+        // method stated). Joint material, not glass bulk strength.
+        // https://www.dow.com/en-us/pdp.dowsil-sj268-silicone-structural-sealant-black.04134012z.html
+        glazing_sealant: (strength_pa: 1.5e6),
+    ),
+)

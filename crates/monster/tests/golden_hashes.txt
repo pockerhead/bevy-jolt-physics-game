@@ -1,0 +1,10 @@
+# Golden spider rig hashes: "seed 0xhash", one per line.
+# Changes only together with an intended change of the generator or assets/monsters/spider.ron.
+# Read by monster (tests/golden.rs).
+# Update with the bless procedure: rig_properties green, then
+#   cargo test -p monster --test golden -- --ignored bless_print_golden --nocapture
+# and paste the printed lines here by hand.
+1 0x8148510a56bc6e08
+2 0xa576f7ac0647dddf
+7 0x31a31010e4c45fa2
+42 0xa21af4c23bb69831

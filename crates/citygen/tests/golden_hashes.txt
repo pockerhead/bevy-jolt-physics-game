@@ -1,0 +1,9 @@
+# Golden layout hashes: "seed 0xhash", one per line.
+# Changes only together with an intended change of the generator or assets/world/city.ron.
+# Read by citygen (tests/golden.rs).
+# Update with the bless procedure: properties green, then
+#   cargo test -p citygen --test golden -- --ignored bless_print_golden --nocapture
+# and paste the printed lines here by hand.
+1 0x27dd79593776147c
+2 0xf41e3f58e10b3ce0
+42 0x945ff877b9275d8d

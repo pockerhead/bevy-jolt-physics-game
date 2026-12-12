@@ -1,0 +1,113 @@
+// Collapse effects (TASK-031, windowed only): dust, concrete chips and glass shards fired by the model D cue stream.
+// Every value is a first guess for the owner's run. Units: s, m, m/s, m/s^2; colours sRGB (r, g, b) in [0, 1].
+// Each class is a pool of `emitters` effects of `capacity` particles (see `pool` for how cues are packed onto them);
+// `live_budget` caps the class's particles in flight (each burst counted for its class's mean lifetime).
+(
+    // Dust billboards: rise slowly, grow by `grow` over their life, fade in to `alpha` over the first `fade_in` of
+    // their life and out to 0 at its end. Each is a disc whose alpha falls to 0 over the outer `softness` of its
+    // radius (0 a hard edge, 1 from the centre; no texture).
+    dust: (
+        particles: (
+            emitters: 24,
+            capacity: 1024,
+            live_budget: 24576,
+            lifetime: (2.0, 4.5),
+            size: (0.8, 2.0),
+            speed: (0.5, 3.0),
+            spread: (0.3, 1.5),
+            drag: 1.2,
+            colours: ((0.62, 0.60, 0.56), (0.80, 0.77, 0.72)),
+        ),
+        rise: 0.3,
+        grow: 3.0,
+        alpha: 0.55,
+        fade_in: 0.1,
+        softness: 0.6,
+    ),
+    // Concrete chips: small cuboid meshes under gravity.
+    chips: (
+        emitters: 24,
+        capacity: 1024,
+        live_budget: 24576,
+        lifetime: (1.5, 3.0),
+        size: (0.06, 0.20),
+        speed: (1.0, 5.0),
+        spread: (0.5, 3.0),
+        drag: 0.2,
+        colours: ((0.50, 0.49, 0.46), (0.70, 0.68, 0.64)),
+    ),
+    // Glass shards: quads along their velocity under gravity; colour x `glint` (HDR) for bloom.
+    shards: (
+        particles: (
+            emitters: 8,
+            capacity: 512,
+            live_budget: 4096,
+            lifetime: (1.0, 2.5),
+            size: (0.05, 0.18),
+            speed: (1.0, 4.0),
+            spread: (1.0, 4.0),
+            drag: 0.3,
+            colours: ((0.55, 0.65, 0.75), (0.85, 0.92, 1.0)),
+        ),
+        glint: 4.0,
+    ),
+    // Packing, per class and frame: bursts largest first; one is kept only within `live_budget`, then goes to the
+    // lowest awake emitter not used this frame with room for it, else to the lowest idle one, else merges into the
+    // nearest burst kept this frame within `merge_m` (m; counts summed, its sphere grown to cover both), else is
+    // dropped. An emitter is hidden (no simulation, no draw) once `idle_margin_s` (s) has passed after its last
+    // burst's longest lifetime. The loader holds the margin at or above one frame at the windowed frame-time clamp
+    // (`physics.catch_up_ticks` ticks of 1/64 s: 62.5 ms shipped, 250 ms at most), so its particles are gone before it
+    // hides.
+    // `live_budget` ships at each pool's size (it then drops exactly what the pool could not hold, and counts it); lower
+    // it to cap the particles in flight. Measured (2026-11-05, i9-11900K, RTX 4070 Ti, release, seed 42, 2560x1440, the
+    // `--perf-scene laser` / `burst` perf scenes, two runs each, ms p50): with idle emitters hidden the intact frame is
+    // full 3.06-3.10 vs bloom 3.03-3.09 (before: 3.21-3.25, all 56 effects simulated and drawn while idle); laser
+    // breakage frame full 3.69-3.77 vs bloom 3.12-3.27 (before 3.90-3.99). Pools 8/8/4 with the same particle totals:
+    // laser breakage frame 3.56-3.63 but 57% more dropped dust bursts (746 vs 471 per run); kept at 24/24/8.
+    pool: (merge_m: 3.0, idle_margin_s: 0.3),
+    // Per cue kind: intensity = log10(m / min) / log10(full / min) in [0, 1], m in the kind's unit (bonds, kg, N s);
+    // it picks the size scale and the particles per activation of each class (lo at 0, hi at 1). Glass cues fire
+    // shards and no chips, the others chips and no shards.
+    kinds: (
+        // Bonds broken in one cell.
+        breaks: (min: 1.0, full: 64.0, scale: (0.6, 1.2), dust: (2, 24), chips: (2, 32), shards: (2, 24)),
+        // kg of fragmented blocks.
+        fragments: (min: 500.0, full: 50000.0, scale: (0.8, 1.5), dust: (6, 48), chips: (8, 96), shards: (6, 64)),
+        // kg of the part leaving the building / an island.
+        separations: (min: 10000.0, full: 1000000.0, scale: (1.0, 2.0), dust: (12, 96), chips: (8, 64), shards: (4, 32)),
+        splits: (min: 10000.0, full: 1000000.0, scale: (1.0, 2.0), dust: (12, 96), chips: (8, 64), shards: (4, 32)),
+        // N s of a landing contact (the drop scene's landing window carries ~9e5).
+        landings: (min: 2000.0, full: 2000000.0, scale: (1.0, 2.5), dust: (16, 160), chips: (8, 96), shards: (4, 48)),
+        // N s of an impact (the shipped ball carries ~2.7e6).
+        impacts: (min: 200.0, full: 3000000.0, scale: (0.6, 1.5), dust: (4, 64), chips: (6, 96), shards: (4, 48)),
+    ),
+    // Chips and shards below this height (m) are removed.
+    kill_below: -0.1,
+    // Measured (TASK-031, 2026-11-04): RTX 4070 Ti (Vulkan, driver 610.88), i9-11900K, release, seed 42, model D,
+    // --perf-frames 6000, the perf collapse of 756 (+ --perf-undermine 759,819,622 for `four`). `vfx_frame` (GPU span
+    // around the whole render graph) p50/p95/p99 ms in the collapse bucket, missing = sampled frames without a sample:
+    //   view    window     full                bloom               off                 missing (full)
+    //   mid     2560x1440  3.53/3.95/4.14      3.41/3.83/3.99      3.30/3.68/3.84      752 of 3434
+    //   mid     2560x1440  3.62/4.02/4.20      3.48/3.91/4.05      3.30/3.69/3.86      824 of 3486 (rerun)
+    //   four    2560x1440  3.32/6.29/8.71      3.20/6.19/8.90      2.98/6.59/8.62      28 of 3346
+    //   four    2560x1440  3.31/6.43/9.45      3.13/6.28/8.46      3.03/6.41/9.59      21 of 3324 (rerun)
+    //   inside  2560x1440  2.08/2.50/2.68      1.95/2.37/2.54      1.74/2.17/2.33      5 of 3299
+    //   behind  2560x1440  1.16/1.58/1.68      0.80/1.34/1.42      0.71/1.12/1.21      7 of 3227
+    //   mid     3440x1440  4.25/4.66/4.79      4.13/4.41/4.54      -                   743 of 3749
+    // VFX = p95(full) - p95(bloom), a difference of percentiles (hanabi has no GPU span of its own). On mid and four
+    // it is below the run-to-run noise of the method (0.10-0.15 per run pair, off above full by 0.30 at four run a):
+    // not resolvable above ~0.4 ms; budget 2.0 ms met with margin. inside 0.13, behind 0.25 (not culled), mid native
+    // 0.24 ms. A sample on >= 95% of a full run's frames: four 95.1-95.2%, inside and behind over 99.7%, mid 84%.
+    // GPU measurement (`--perf-frames`, `--perf-view <name>`): window in physical pixels; each view's eye is an offset
+    // (m, world axes) from the perf collapse building's footprint centre on the ground, looking at the centre of the
+    // building's box (Toward) or the opposite way (Away).
+    measure: (
+        window: (2560, 1440),
+        views: [
+            (name: "mid", eye: (50.0, 200.0, 80.0), target: Toward),
+            (name: "inside", eye: (14.0, 40.0, 14.0), target: Toward),
+            (name: "behind", eye: (50.0, 200.0, 80.0), target: Away),
+            (name: "four", eye: (90.0, 280.0, 150.0), target: Toward),
+        ],
+    ),
+)

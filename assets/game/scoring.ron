@@ -1,0 +1,27 @@
+// Boss-fight scoring (GDD §8). First-guess numbers; the owner tunes them on a run.
+//
+// Each score event becomes integer points, round(weight x payload), computed in f64:
+//   debris_hit           min(round(points_per_impulse x impulse [N*s]), max_points)
+//   building_collapsed   round(points x mass_moved_fraction)
+//   collapse_combo       round(points x mass_on_monster_fraction x multiplier)
+//   chain                round(points_per_link x links)
+//   kill_by_collapse, airborne_demolition, direct_hit: flat points
+//
+// The grade follows coolness, not the raw sum. With p_k the fight's points of kind k and
+// cool_permille_k in [0, 1000] the coolness weight of that kind:
+//   coolness = sum(p_k x cool_permille_k) / max(sum(p_k), min_denominator)   (per-mille)
+// The grade is the highest of D..SSS whose threshold (per-mille, strictly increasing) the coolness
+// reaches, else E. min_denominator keeps one small collapse from reading as 100 % = SSS; set it to 1
+// for the pure share. results.top_moments is the length of the results screen's moment list.
+(
+    debris_hit: (points_per_impulse: 0.02, max_points: 50, cool_permille: 250),
+    building_collapsed: (points: 1000.0, cool_permille: 1000),
+    collapse_combo: (points: 1000.0, multiplier: 3.0, cool_permille: 1000),
+    chain: (points_per_link: 500.0, cool_permille: 1000),
+    kill_by_collapse: (points: 1500, cool_permille: 1000),
+    airborne_demolition: (points: 800, cool_permille: 1000),
+    direct_hit: (points: 5, cool_permille: 0),
+    coolness: (min_denominator: 3000),
+    grades: (d: 100, c: 250, b: 400, a: 550, s: 700, ss: 820, sss: 920),
+    results: (top_moments: 3),
+)
